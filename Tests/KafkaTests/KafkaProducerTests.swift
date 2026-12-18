@@ -78,6 +78,7 @@ import Foundation
 
             let receivedDeliveryReport = try #require(receivedDeliveryReports.first)
             #expect(messageID == receivedDeliveryReport.id)
+            #expect(receivedDeliveryReport.persistence == .persisted)
 
             guard case .acknowledged(let receivedMessage) = receivedDeliveryReport.status else {
                 Issue.record()
@@ -90,6 +91,45 @@ import Foundation
             #expect(headers == receivedMessage.headers)
 
             // Shutdown the serviceGroup
+            await serviceGroup.triggerGracefulShutdown()
+        }
+    }
+
+    @Test func deliveryReportOfUnsentMessageIsNotPersisted() async throws {
+        var config = KafkaProducerConfig()
+        config.bootstrapServers = ["127.0.0.1:1"]
+        config.brokerAddressFamily = .v4
+        config.messageTimeoutMs = 100
+        let (producer, events) = try KafkaProducer.makeProducer(config: config)
+
+        let serviceGroupConfiguration = ServiceGroupConfiguration(services: [producer], logger: .kafkaTest)
+        let serviceGroup = ServiceGroup(configuration: serviceGroupConfiguration)
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try await serviceGroup.run()
+            }
+
+            let messageID = try producer.send(
+                KafkaProducer.Message(topic: "test-topic", key: "key", value: "Hello, World!")
+            )
+
+            var receivedDeliveryReport: KafkaProducer.DeliveryReport?
+            for await event in events {
+                if case .deliveryReports(let deliveryReports) = event, let deliveryReport = deliveryReports.first {
+                    receivedDeliveryReport = deliveryReport
+                    break
+                }
+            }
+
+            let deliveryReport = try #require(receivedDeliveryReport)
+            #expect(messageID == deliveryReport.id)
+            #expect(deliveryReport.persistence == .notPersisted)
+            guard case .failure = deliveryReport.status else {
+                Issue.record("deliveryReport.status = \(deliveryReport.status), expected .failure")
+                return
+            }
+
             await serviceGroup.triggerGracefulShutdown()
         }
     }
